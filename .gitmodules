@@ -1,0 +1,3 @@
+[submodule "LLM_Orchestrator"]
+	path = LLM_Orchestrator
+	url = git@github.com:Arttessstt/LLM_Orchestrator.git
