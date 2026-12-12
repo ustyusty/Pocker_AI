@@ -2,8 +2,8 @@
 #include <iterator>
 #include <sstream>
 
-GameEngine::GameEngine(int smallBlind, int bigBlind)
-    : smallBlind_(smallBlind), bigBlind_(bigBlind) {
+GameEngine::GameEngine(int smallBlind, int bigBlind, std::uint32_t seed)
+    : generator_(seed), smallBlind_(smallBlind), bigBlind_(bigBlind) {
     if (smallBlind <= 0 || bigBlind <= smallBlind)
         throw std::invalid_argument("Blinds must satisfy 0 < small blind < big blind");
 }
@@ -155,7 +155,7 @@ bool GameEngine::startHand() {
     settled_ = false;
     currentRound_ = GameRound::Preflop;
     deck_ = Deck{};
-    deck_.shuffleDeck();
+    deck_.shuffleDeck(generator_);
     for (auto& p : players_) {
         p.resetHand();
         if (p.isInHand()) p.giveCards({deck_.drawCard(), deck_.drawCard()});

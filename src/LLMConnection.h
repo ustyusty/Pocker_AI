@@ -7,12 +7,14 @@
 #include <memory>
 #include <string_view>
 
+enum class MemoryMode { None, StrategyOnly, Full };
+
 class LLMConnection : public IPlayerConnection {
 public:
     explicit LLMConnection(std::unique_ptr<llm_core::IProvider> provider,
                            llm_core::GenerationConfig generation = {},
                            std::ostream* history = nullptr,
-                           bool useMemory = true, std::string initialStrategy = {});
+                           MemoryMode memory = MemoryMode::Full, std::string initialStrategy = {});
 
     PlayerAction getAction(const PlayerGameView& view) override;
     void updateView(const PlayerGameView& view) override;
@@ -29,7 +31,7 @@ private:
     std::unique_ptr<llm_core::IProvider> provider_;
     llm_core::GenerationConfig generation_;
     std::ostream* history_;
-    bool useMemory_;
+    MemoryMode memory_;
     std::size_t fallbackActions_ = 0;
     long long seriesNetChips_ = 0;
     bool lastReviewAccepted_ = false;

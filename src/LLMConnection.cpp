@@ -88,9 +88,9 @@ std::optional<PlayerAction> parseAction(const json& reply, const PlayerGameView&
 
 LLMConnection::LLMConnection(std::unique_ptr<llm_core::IProvider> provider,
                              llm_core::GenerationConfig generation, std::ostream* history,
-                             bool useMemory, std::string initialStrategy)
+                             MemoryMode memory, std::string initialStrategy)
     : provider_(std::move(provider)), generation_(std::move(generation)), history_(history),
-      useMemory_(useMemory), strategy_(std::move(initialStrategy)) {
+      memory_(memory), strategy_(std::move(initialStrategy)) {
     if (!provider_) throw std::invalid_argument("LLMConnection requires a provider");
 }
 
@@ -144,7 +144,7 @@ PlayerAction LLMConnection::getAction(const PlayerGameView& view) {
 
     auto state = playerViewToJson(view);
     state["strategy"] = strategy_;
-    state["previousHandSummary"] = previousHandSummary_;
+    state["previousHandSummary"] = memory_ == MemoryMode::Full ? previousHandSummary_ : "";
 
     static const auto instructions = loadPrompt("action.txt");
     const auto response = generate(view, "action", instructions, state, generation_);
@@ -153,7 +153,7 @@ PlayerAction LLMConnection::getAction(const PlayerGameView& view) {
         const auto reply = json::parse(jsonContent(response.text), nullptr, false);
         if (const auto action = parseAction(reply, view)) {
             const auto comment = reply.find("comment");
-            if (useMemory_ && comment != reply.end() && comment->is_string()) {
+            if (memory_ != MemoryMode::None && comment != reply.end() && comment->is_string()) {
                 decisions_.push_back({{"historyIndex", view.actionHistory.size()}, {"comment", *comment}});
             }
             return *action;
@@ -176,13 +176,13 @@ PlayerAction LLMConnection::getAction(const PlayerGameView& view) {
 }
 
 void LLMConnection::updateView(const PlayerGameView& view) {
-    if (!useMemory_ || !view.handFinished || view.ownCards.empty()) return;
+    if (memory_ == MemoryMode::None || !view.handFinished || view.ownCards.empty()) return;
 
     lastReviewAccepted_ = false;
     seriesNetChips_ += view.netChips;
     auto state = playerViewToJson(view);
     state["netChips"] = view.netChips;
-    state["seriesNetChips"] = seriesNetChips_;
+    if (memory_ == MemoryMode::Full) state["seriesNetChips"] = seriesNetChips_;
     state["strategy"] = strategy_;
     state["decisions"] = std::move(decisions_);
     decisions_ = json::array();

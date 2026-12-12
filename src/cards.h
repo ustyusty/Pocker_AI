@@ -23,7 +23,7 @@ private:
     std::vector<Card> cards_;
 public:
     Deck();
-    void shuffleDeck();
+    void shuffleDeck(std::mt19937& generator);
     Card drawCard();
     void printDeck() const;
     ~Deck()= default;

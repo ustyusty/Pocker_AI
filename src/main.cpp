@@ -46,7 +46,8 @@ int main(int argc, char* argv[]) {
         }
         if (argc != 1 && !(argc == 2 && std::string_view(argv[1]) == "--llm")) {
             std::cerr << "Usage: " << argv[0]
-                      << " [--llm | --experiment [--no-memory] <hands> <agent.env> ...]\n";
+                      << " [--llm | --experiment [--no-memory] [--seed N] [--output-dir PATH]"
+                         " <hands> <agent.env> ...]\n";
             return 1;
         }
 

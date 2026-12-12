@@ -30,10 +30,7 @@ Deck::Deck (){
         }
     }
 }
-void Deck::shuffleDeck() {
-    random_device rd;
-    mt19937 generator(rd());
-
+void Deck::shuffleDeck(std::mt19937& generator) {
     shuffle(cards_.begin(), cards_.end(), generator);
 }
 

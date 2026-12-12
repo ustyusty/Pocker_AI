@@ -23,6 +23,7 @@ namespace fs = std::filesystem;
 struct Agent {
     llm_console::AppConfig config;
     std::string initialStrategy;
+    MemoryMode memory = MemoryMode::Full;
     const LLMConnection* connection = nullptr;
     long long netChips = 0;
     std::size_t handsWithPayout = 0;
@@ -31,6 +32,23 @@ struct Agent {
     std::ofstream strategyLog;
     std::string lastPlayedStrategy;
 };
+
+std::string_view memoryName(MemoryMode mode) {
+    switch (mode) {
+        case MemoryMode::None: return "none";
+        case MemoryMode::StrategyOnly: return "strategy-only";
+        case MemoryMode::Full: return "full";
+    }
+    throw std::logic_error("Неизвестный режим памяти");
+}
+
+std::uint32_t parseSeed(std::string_view value) {
+    std::uint32_t seed = 0;
+    const auto result = std::from_chars(value.data(), value.data() + value.size(), seed);
+    if (result.ec != std::errc{} || result.ptr != value.data() + value.size())
+        throw std::invalid_argument("Seed должен быть целым числом от 0 до 4294967295");
+    return seed;
+}
 
 int parseHandCount(std::string_view value) {
     int count = 0;
@@ -75,10 +93,25 @@ fs::path createRunDirectory() {
 } // namespace
 
 void runExperiment(std::span<char*> args) {
-    const bool useMemory = args.empty() || std::string_view(args.front()) != "--no-memory";
-    if (!useMemory) args = args.subspan(1);
+    bool useMemory = true;
+    std::optional<std::uint32_t> seed;
+    fs::path directory;
+    while (!args.empty()) {
+        const std::string_view option = args.front();
+        if (option == "--no-memory") {
+            useMemory = false;
+            args = args.subspan(1);
+        } else if (option == "--seed" || option == "--output-dir") {
+            if (args.size() < 2) throw std::invalid_argument("Укажите значение для " + std::string(option));
+            if (option == "--seed") seed = parseSeed(args[1]);
+            else directory = args[1];
+            args = args.subspan(2);
+        } else {
+            break;
+        }
+    }
     if (args.size() < 3)
-        throw std::invalid_argument("--experiment [--no-memory] <раздачи> <агент.env> <агент.env> ...");
+        throw std::invalid_argument("--experiment [--no-memory] [--seed N] [--output-dir PATH] <раздачи> <агент.env> <агент.env> ...");
     const int handCount = parseHandCount(args.front());
 
     std::vector<Agent> agents;
@@ -92,13 +125,24 @@ void runExperiment(std::span<char*> args) {
 
         Agent agent;
         agent.config = std::move(loaded.config);
-        if (i < args.size() && std::string_view(args[i]) == "--strategy") {
-            if (i + 1 >= args.size()) throw std::invalid_argument("После --strategy нужен файл");
-            agent.initialStrategy = readStrategy(args[i + 1]);
-            i += 2;
-        } else {
-            agent.initialStrategy = readStrategy(POKER_INITIAL_STRATEGY);
+        while (i < args.size() && std::string_view(args[i]).starts_with("--")) {
+            const std::string_view option = args[i++];
+            if (option == "--strategy") {
+                if (i >= args.size()) throw std::invalid_argument("После --strategy нужен файл");
+                agent.initialStrategy = readStrategy(args[i++]);
+            } else if (option == "--memory") {
+                if (i >= args.size()) throw std::invalid_argument("После --memory нужен режим памяти");
+                const std::string_view value = args[i++];
+                if (value == "none") agent.memory = MemoryMode::None;
+                else if (value == "strategy-only") agent.memory = MemoryMode::StrategyOnly;
+                else if (value == "full") agent.memory = MemoryMode::Full;
+                else throw std::invalid_argument("Режим памяти должен быть none, strategy-only или full");
+            } else {
+                throw std::invalid_argument("Неизвестный параметр агента: " + std::string(option));
+            }
         }
+        if (!useMemory) agent.memory = MemoryMode::None;
+        if (agent.initialStrategy.empty()) agent.initialStrategy = readStrategy(POKER_INITIAL_STRATEGY);
         agents.push_back(std::move(agent));
         if (agents.size() > 4) throw std::invalid_argument("За столом могут играть от 2 до 4 моделей");
     }
@@ -107,7 +151,13 @@ void runExperiment(std::span<char*> args) {
     constexpr int startingStack = 1000;
     constexpr int smallBlind = 10;
     constexpr int bigBlind = 20;
-    const auto directory = createRunDirectory();
+    if (directory.empty()) directory = createRunDirectory();
+    else if (!fs::create_directories(directory))
+        throw std::runtime_error("Каталог эксперимента уже существует: " + directory.string());
+    const auto deckSeed = seed ? *seed : std::random_device{}();
+    const bool anyMemory = std::any_of(agents.begin(), agents.end(), [](const Agent& agent) {
+        return agent.memory != MemoryMode::None;
+    });
     const auto finalStrategies = directory / "strategies";
     fs::create_directory(finalStrategies);
     std::ofstream history(directory / "llm-history.jsonl");
@@ -115,7 +165,7 @@ void runExperiment(std::span<char*> args) {
     if (!history || !hands) throw std::runtime_error("Не удалось открыть журналы эксперимента");
     std::cout << "Эксперимент: " << directory.string() << '\n' << std::flush;
 
-    GameEngine game(smallBlind, bigBlind);
+    GameEngine game(smallBlind, bigBlind, deckSeed);
     auto report = json::array();
     for (std::size_t i = 0; i < agents.size(); ++i) {
         const int id = static_cast<int>(i + 1);
@@ -123,6 +173,7 @@ void runExperiment(std::span<char*> args) {
         const std::string model = agent.config.client.model_name;
         report.push_back({
             {"id", id}, {"model", model}, {"initialStrategy", agent.initialStrategy},
+            {"memory", memoryName(agent.memory)},
             {"temperature", agent.config.generation.temperature},
             {"reasoningEffort", agent.config.generation.reasoning_effort.value_or("")}
         });
@@ -135,7 +186,7 @@ void runExperiment(std::span<char*> args) {
         if (!agent.strategyLog) throw std::runtime_error("Не удалось записать начальную стратегию");
         auto connection = std::make_unique<LLMConnection>(
             std::make_unique<llm_providers::CloudProvider>(std::move(agent.config.client)),
-            std::move(agent.config.generation), &history, useMemory, std::move(agent.initialStrategy));
+            std::move(agent.config.generation), &history, agent.memory, std::move(agent.initialStrategy));
         agent.connection = connection.get();
         game.addPlayer(Player{id, startingStack, model + " #" + std::to_string(id)}, std::move(connection));
     }
@@ -169,7 +220,7 @@ void runExperiment(std::span<char*> args) {
             if (connection.lastReviewAccepted()) {
                 markdown << "**Разбор модели**\n\n";
                 writeQuote(markdown, connection.previousHandSummary());
-            } else if (useMemory) {
+            } else if (agent.memory != MemoryMode::None) {
                 markdown << "Не удалось получить разбор. Использована прежняя стратегия.\n\n";
             }
             markdown << "**Стратегия после раздачи**\n\n";
@@ -221,7 +272,7 @@ void runExperiment(std::span<char*> args) {
     results << "# Итоги эксперимента\n\n"
             << "Раздач — " << handCount << ". Стартовый стек — " << startingStack
             << ". Блайнды — " << smallBlind << '/' << bigBlind
-            << ". Память " << (useMemory ? "включена" : "отключена") << ".\n\n"
+            << ". Seed колоды — " << deckSeed << ".\n\n"
             << "| Агент | Чистый выигрыш, фишки | Раздач с выплатой | Рейзы | Фолды | Запасные ходы | Итоговая стратегия |\n"
             << "|---|---:|---:|---:|---:|---:|---|\n";
     for (const auto index : ranking) {
@@ -255,7 +306,7 @@ void runExperiment(std::span<char*> args) {
     if (!results) throw std::runtime_error("Не удалось сохранить results.md");
 
     const json summary = {
-        {"handCount", handCount}, {"memory", useMemory}, {"startingStack", startingStack},
+        {"handCount", handCount}, {"memory", anyMemory}, {"seed", deckSeed}, {"startingStack", startingStack},
         {"smallBlind", smallBlind}, {"bigBlind", bigBlind}, {"agents", std::move(report)},
         {"winnerIds", std::move(winnerIds)}
     };
